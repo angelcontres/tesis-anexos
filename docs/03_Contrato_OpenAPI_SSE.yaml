@@ -1,0 +1,234 @@
+openapi: 3.1.0
+info:
+  title: Contrato API del Banco Experimental RAG-SSE
+  version: 1.0.0
+  description: >
+    Contrato formal de paridad funcional para los microservicios backend evaluados
+    en la tesis "Evaluación experimental de modelos de concurrencia backend en
+    pipelines RAG con streaming SSE" (Spring Boot Platform Threads [SB-PT],
+    Spring Boot Virtual Threads [SB-VT] y Express.js Event Loop [EXP-EL]).
+    Todos los tratamientos deben respetar exactamente las rutas, esquemas JSON,
+    cabeceras HTTP, timeouts y formato wire de Server-Sent Events (SSE).
+  contact:
+    name: Ángel Alejandro Villón Panimboza
+    email: angel.villonpanimboza9875@upse.edu.ec
+
+servers:
+  - url: http://localhost:8080
+    description: Endpoint unificado del Sistema Bajo Prueba (SUT)
+
+paths:
+  /api/chat/stream:
+    post:
+      operationId: streamRagChat
+      summary: Ejecuta recuperación vectorial en Qdrant y transmite respuesta SSE de 100 tokens
+      description: >
+        Recibe una consulta con su vector denso de 384 dimensiones, consulta los top_k
+        fragmentos más similares en la colección Qdrant `tutoria_hsk1_corpus`, solicita
+        al emulador determinista de LLM una respuesta de 100 tokens (50 ms/token) y
+        retransmite cada fragmento al cliente mediante Server-Sent Events (SSE).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatStreamRequest"
+      responses:
+        "200":
+          description: Flujo Server-Sent Events (SSE) activo
+          headers:
+            Content-Type:
+              description: Tipo MIME obligatorio del estándar W3C/RFC 8895
+              schema:
+                type: string
+                const: "text/event-stream; charset=utf-8"
+            Cache-Control:
+              description: Deshabilita caché intermedia
+              schema:
+                type: string
+                const: "no-cache"
+            Connection:
+              description: Mantiene socket HTTP/1.1 persistente
+              schema:
+                type: string
+                const: "keep-alive"
+            X-Accel-Buffering:
+              description: Deshabilita buffering en proxies reversos (ej. netem-proxy)
+              schema:
+                type: string
+                const: "no"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: >
+                  Formato wire estricto de eventos SSE separados por doble salto de línea (\n\n):
+                  1) Evento inicial de contexto recuperado:
+                     event: meta\n
+                     data: {"query_id":"q01","retrieved_ids":[12,84,219,503,911]}\n\n
+                  2) Exactamente 100 eventos de token (index 1..100, emitidos cada 50 ms):
+                     event: token\n
+                     data: {"index":1,"text":"tok_001 "}\n\n
+                  3) Evento de cierre:
+                     event: done\n
+                     data: {"total_tokens":100,"status":"completed"}\n\n
+              examples:
+                sseWireStream:
+                  summary: Secuencia wire SSE estándar (meta + 100 tokens + done)
+                  value: |
+                    event: meta
+                    data: {"query_id":"hsk1-001","retrieved_ids":[14,108,342,615,890]}
+
+                    event: token
+                    data: {"index":1,"text":"Ni"}
+
+                    event: token
+                    data: {"index":2,"text":" hao"}
+
+                    event: done
+                    data: {"total_tokens":100,"status":"completed"}
+        "400":
+          description: Payload inválido (ej. vector distinto de 384 dimensiones o campos faltantes)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Limitación de tasa / saturación controlada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Error de comunicación con Qdrant o el emulador LLM
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Servidor saturado (ej. agotamiento de backlog/pool de hilos)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "504":
+          description: Timeout esperando respuesta de Qdrant o LLM Stub
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /health:
+    get:
+      operationId: getHealth
+      summary: Verifica estado del backend SUT y conectividad con dependencias
+      responses:
+        "200":
+          description: Servicio listo para recibir carga experimental
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Alguna dependencia (Qdrant o LLM Stub) no está disponible
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /metrics:
+    get:
+      operationId: getExpressMetrics
+      summary: Endpoint de métricas Prometheus en Express.js (EXP-EL)
+      responses:
+        "200":
+          description: Exposición OpenMetrics / Prometheus text format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /actuator/prometheus:
+    get:
+      operationId: getSpringMetrics
+      summary: Endpoint de métricas Micrometer/Prometheus en Spring Boot (SB-PT / SB-VT)
+      responses:
+        "200":
+          description: Exposición OpenMetrics / Prometheus text format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+components:
+  schemas:
+    ChatStreamRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - query_id
+        - query_text
+        - query_vector
+      properties:
+        query_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: "hsk1-q-001"
+        query_text:
+          type: string
+          minLength: 1
+          maxLength: 512
+          example: "¿Cómo se saluda formalmente en chino mandarín HSK1?"
+        query_vector:
+          type: array
+          description: Vector denso normalizado L2 de exactamente 384 dimensiones
+          minItems: 384
+          maxItems: 384
+          items:
+            type: number
+            format: float
+        top_k:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+          example: 5
+
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - treatment
+        - qdrant
+        - llm_stub
+      properties:
+        status:
+          type: string
+          enum: ["UP", "DOWN"]
+        treatment:
+          type: string
+          enum: ["SB-PT", "SB-VT", "EXP-EL"]
+        qdrant:
+          type: string
+          enum: ["UP", "DOWN"]
+        llm_stub:
+          type: string
+          enum: ["UP", "DOWN"]
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+        - message
+        - status
+      properties:
+        error:
+          type: string
+          example: "SERVICE_UNAVAILABLE"
+        message:
+          type: string
+          example: "Upstream timeout or thread pool exhausted"
+        status:
+          type: integer
+          example: 503
